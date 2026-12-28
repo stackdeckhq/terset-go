@@ -611,7 +611,8 @@ func (t *childTableDec) materialize(read tableReader) (Value, error) {
 			if slot == nil || slot.kind != KindNumber || slot.n != 0 {
 				return Value{}, syntaxError("Missing child cell.")
 			}
-			*slot = Array(list.a[g.start:g.end]...)
+			// The capacity ends here, so an append cannot reach the next parent.
+			*slot = Array(list.a[g.start:g.end:g.end]...)
 		}
 	}
 	return value, nil

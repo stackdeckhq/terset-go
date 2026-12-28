@@ -436,7 +436,9 @@ func (d *parsedDocument) readTable(lines []string, start, count int, keyed bool,
 	hasMod, nested := false, false
 	active := 0
 	for i, field := range fields {
-		h, err := parseHeaderCell(field, func(raw string) (Value, error) { return readCell(raw, rowDepth+1, nil) })
+		h, err := parseHeaderCell(field, func(raw string, segments int) (Value, error) {
+			return readCell(raw, rowDepth+segments, nil)
+		})
 		if err != nil {
 			return Value{}, err
 		}

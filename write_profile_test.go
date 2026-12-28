@@ -2,6 +2,7 @@ package terset
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -148,45 +149,67 @@ func TestBooleanPrompts(t *testing.T) {
 	templates := fixture{t, loadJSON(t, conformanceDir(t), "write-profile", "boolean-prompts.json")}
 	no := Bool(false)
 	columns := []WriteColumn{{Path: "active", Type: ColumnBoolean, Default: &no}}
-	schema, err := readColumns(columns)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, compact := range []bool{false, true} {
 		for _, short := range []bool{false, true} {
-			// Compact implies short booleans in the public options, so the
-			// fourth combination is set directly.
-			o := (&WriteOptions{Compact: compact}).resolve()
-			o.shortBooleans = short
-			key, word := "full", "true or false"
+			o := &WriteOptions{Compact: compact, ShortBooleans: BoolPtr(short)}
+			name := fmt.Sprintf("compact=%v short=%v", compact, short)
+			key, end, word := "full", "END_ROWS", "true or false"
 			if compact {
-				key = "compact"
+				key, end = "compact", "---"
 			}
 			if short {
 				word = "1/0"
 			}
 			want := strings.ReplaceAll(templates.str(key), "{boolean}", word)
-			if got := writePrompt(schema, o); got != want {
-				t.Errorf("%+v:\n got %q\nwant %q", o, got, want)
+			if got, err := WritePrompt(columns, o); err != nil || got != want {
+				t.Errorf("%s: %v\n got %q\nwant %q", name, err, got, want)
 			}
-			if short || !compact {
-				got, err := WritePrompt(columns, &WriteOptions{Compact: compact, ShortBooleans: short})
-				if err != nil || got != want {
-					t.Errorf("WritePrompt compact=%v short=%v: %q, %v", compact, short, got, err)
+			if short == compact { // the default of this mode
+				if got, err := WritePrompt(columns, &WriteOptions{Compact: compact}); err != nil || got != want {
+					t.Errorf("%s: nil ShortBooleans gave %q, %v", name, got, err)
 				}
 			}
-			for literal, digit := range map[string]string{"true": "1", "false": "0"} {
-				rows, err := readRows(literal+"\n"+o.endLine, schema, o)
-				if err != nil {
-					t.Fatal(err)
+			for literal, value := range map[string]bool{"true": true, "false": false, "1": true, "0": false} {
+				records := Array(object("active", Bool(value)))
+				for reader, read := range map[string]func() ([]*Object, error){
+					"ReadRows":   func() ([]*Object, error) { return ReadRows(literal+"\n"+end, columns, o) },
+					"RowScanner": func() ([]*Object, error) { return scanEveryWay(t, literal+"\n"+end, columns, o) },
+				} {
+					rows, err := read()
+					if !short && len(literal) == 1 {
+						if !hasKind(err, ErrWriteProfile) {
+							t.Errorf("%s: %s accepted %s: %v", name, reader, literal, err)
+						}
+					} else if err != nil || !recordValues(rows).Equal(records) {
+						t.Errorf("%s: %s(%s) gave %v, %v", name, reader, literal, recordValues(rows), err)
+					}
 				}
-				short1, err := readRows(digit+"\n"+o.endLine, schema, o)
-				if short && (err != nil || !recordValues(rows).Equal(recordValues(short1))) {
-					t.Errorf("%s and %s differ: %v", literal, digit, err)
-				}
-				if !short && err == nil {
-					t.Errorf("%+v accepted %s", o, digit)
-				}
+			}
+		}
+	}
+}
+
+func TestTrailingTabOption(t *testing.T) {
+	columns := []WriteColumn{{Path: "a", Type: ColumnNumber}, {Path: "b", Type: ColumnNumber}}
+	for _, compact := range []bool{false, true} {
+		for _, trim := range []*bool{nil, BoolPtr(false), BoolPtr(true)} {
+			o := &WriteOptions{Compact: compact, TrimTrailingTabs: trim}
+			want, end := compact, "END_ROWS"
+			if trim != nil {
+				want = *trim
+			}
+			if compact {
+				end = "---"
+			}
+			prompt, err := WritePrompt(columns, o)
+			if err != nil || strings.Contains(strings.ToLower(prompt), "omit trailing tabs") != want {
+				t.Errorf("compact=%v trim=%v: %q, %v", compact, want, prompt, err)
+			}
+			if _, err := ReadRows("1\n"+end, columns, o); (err == nil) != want {
+				t.Errorf("compact=%v trim=%v: short row gave %v", compact, want, err)
+			}
+			if _, err := ReadRows("1\t\n"+end, columns, o); err != nil {
+				t.Errorf("compact=%v trim=%v: full row gave %v", compact, want, err)
 			}
 		}
 	}

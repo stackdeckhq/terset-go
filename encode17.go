@@ -64,7 +64,7 @@ func inlineTable(lines []string, start, count int, keyed bool, out []string) ([]
 	}
 	var active []modifierKind
 	for _, field := range fields {
-		h, err := parseHeaderCell(field, func(raw string) (Value, error) { return readCell(raw, 0, nil) })
+		h, err := parseHeaderCell(field, func(raw string, _ int) (Value, error) { return readCell(raw, 0, nil) })
 		if err != nil {
 			return nil, 0, err
 		}

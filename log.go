@@ -545,8 +545,8 @@ func AppendLogAnswer(logText string, answer string) (string, error) {
 	}
 	o := log.schema.options
 	records, err := ReadRows(answer, log.schema.columns, &WriteOptions{
-		TrimTrailingTabs: o.TrimTrailingTabs,
-		ShortBooleans:    o.ShortBooleans,
+		TrimTrailingTabs: &o.TrimTrailingTabs,
+		ShortBooleans:    &o.ShortBooleans,
 	})
 	if err != nil {
 		return "", logError(LogErrAnswer, "%v", err)
@@ -574,6 +574,10 @@ func SliceLog(logText string, spec LogSlice) (string, error) {
 		if n < 0 || int64(n) > maxSafeInt {
 			return "", logError(LogErrArgument, "Slice indices must be safe integers")
 		}
+	}
+	if spec.Kind == SliceRange && spec.Count != 0 ||
+		(spec.Kind == SliceHead || spec.Kind == SliceTail) && (spec.Start != 0 || spec.End != 0) {
+		return "", logError(LogErrArgument, "Slice has fields of another kind")
 	}
 	size := len(log.rows)
 	var start, end int

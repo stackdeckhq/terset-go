@@ -55,7 +55,7 @@ func appendInline(out []byte, v *Value) []byte {
 		}
 		return append(out, '}')
 	}
-	return appendJSON(out, v)
+	return appendJSON(out, v, appendNumber)
 }
 
 func inlineText(v *Value) string { return string(appendInline(nil, v)) }

@@ -161,12 +161,13 @@ func quoteJSON(s string) string {
 	return string(appendJSONString(make([]byte, 0, len(s)+2), s))
 }
 
-func appendJSON(out []byte, v *Value) []byte {
+// appendJSON writes v as compact JSON, with number as the spelling of numbers.
+func appendJSON(out []byte, v *Value, number func([]byte, float64) []byte) []byte {
 	switch v.kind {
 	case KindBool:
 		return strconv.AppendBool(out, v.b)
 	case KindNumber:
-		return appendNumber(out, v.n)
+		return number(out, v.n)
 	case KindString:
 		return appendJSONString(out, v.s)
 	case KindArray:
@@ -175,7 +176,7 @@ func appendJSON(out []byte, v *Value) []byte {
 			if i > 0 {
 				out = append(out, ',')
 			}
-			out = appendJSON(out, &v.a[i])
+			out = appendJSON(out, &v.a[i], number)
 		}
 		return append(out, ']')
 	case KindObject:
@@ -187,14 +188,14 @@ func appendJSON(out []byte, v *Value) []byte {
 			}
 			out = appendJSONString(out, members[i].Key)
 			out = append(out, ':')
-			out = appendJSON(out, &members[i].Value)
+			out = appendJSON(out, &members[i].Value, number)
 		}
 		return append(out, '}')
 	}
 	return append(out, "null"...)
 }
 
-func stringifyJSON(v *Value) string { return string(appendJSON(nil, v)) }
+func stringifyJSON(v *Value) string { return string(appendJSON(nil, v, appendNumber)) }
 
 // checkValue walks v and rejects what JSON or Terset cannot hold: nesting past
 // 500 levels, invalid strings, NaN, infinities and, when strict, -0.

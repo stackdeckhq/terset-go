@@ -2,8 +2,10 @@ package terset
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"math"
+	"math/big"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -570,7 +572,7 @@ func TestParity(t *testing.T) {
 	for _, l := range []struct {
 		name   string
 		shards int // Python is slow, so it runs as several processes
-		known  func(input string, got, want Value) bool
+		known  func(section string, input, got, want Value) bool
 	}{{"JavaScript", 1, nil}, {"Python", 5, knownPythonGap}, {"Rust", 1, knownRustGap}} {
 		command := driverCommand(t, repo, l.name)
 		for shard, indices := range splitWork(t, inputs, l.shards) {
@@ -606,7 +608,7 @@ var driverAnswers sync.Map
 
 var paritySections = []string{"values", "texts", "logs", "logTexts", "answers"}
 
-func compareShard(t *testing.T, inputs, want map[string][]Value, language string, command []string, indices map[string][]int, known func(input string, got, want Value) bool) {
+func compareShard(t *testing.T, inputs, want map[string][]Value, language string, command []string, indices map[string][]int, known func(section string, input, got, want Value) bool) {
 	request := NewObject()
 	for _, key := range paritySections {
 		var part []Value
@@ -640,7 +642,7 @@ func compareShard(t *testing.T, inputs, want map[string][]Value, language string
 				continue
 			}
 			input, a, b := mustJSON(t, inputs[key][i]), mustJSON(t, want[key][i]), mustJSON(t, item)
-			if known != nil && known(input, item, want[key][i]) {
+			if known != nil && known(key, inputs[key][i], item, want[key][i]) {
 				gaps++
 				continue
 			}
@@ -663,41 +665,203 @@ func compareShard(t *testing.T, inputs, want map[string][]Value, language string
 }
 
 var (
-	decimalToken  = regexp.MustCompile(`[0-9]+\.[0-9]+`)
+	decimalToken  = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?`)
 	oldAffixText  = regexp.MustCompile(`\\u[dD][89a-fA-F]|\\[nr]|[\x{2028}\x{2029}\x{10000}-\x{10FFFF}]`)
 	numberDefault = regexp.MustCompile(`"type":"number"[^}]*"default":`)
 	blankNumber   = regexp.MustCompile(`(blank=)-?[0-9][-+.e0-9]*`)
 )
 
 // knownRustGap accepts two defects of terset-rs 0.11.1, where Go, JavaScript,
-// Python and SPEC.md agree. It rounds a tie between two shortest decimals up,
-// not to even. In formats before 1.7, its affixes and sequences treat lone
-// surrogates, pairs and line breaks in their own way.
-func knownRustGap(input string, got, want Value) bool {
-	for _, token := range decimalToken.FindAllString(input, -1) {
-		last := token[len(token)-1]
-		if last == '9' {
+// Python and SPEC.md agree. It compares each option on its own, and accepts only
+// these differences:
+//
+//   - A number exactly halfway between two shortest decimals is rounded up, not
+//     to even. Everything else in the text and its rules must match. Rust also
+//     rejects a text with the even digit; those texts are pinned.
+//   - Format 1.6 skips some templates when a cell holds a surrogate, a pair or a
+//     line break. The Rust text must still read as the input, its rules must
+//     belong to it, and the exact output is pinned.
+//
+// The pins are in testdata/parity/rust_gaps.txt.
+func knownRustGap(section string, input, got, want Value) bool {
+	if section == "texts" {
+		_, valid := want.o.Get("value")
+		return valid && got.Equal(object("code", String("error"))) &&
+			slicesAny(decimalToken.FindAllString(input.s, -1), isEvenTie) && rustGapPinned(section, input, got, want)
+	}
+	if section != "values" || len(got.a) != len(want.a) {
+		return false
+	}
+	for i := range want.a {
+		g, w := got.a[i], want.a[i]
+		if g.Equal(w) || roundsTiesUp(g, w) {
 			continue
 		}
-		a, _ := strconv.ParseFloat(token, 64)
-		if b, _ := strconv.ParseFloat(token[:len(token)-1]+string(last+1), 64); a == b {
-			return true
-		}
-	}
-	if got.kind == KindArray { // one result per option: the 1.7 ones must match
-		last := len(got.a) - 1
-		if !got.a[0].Equal(want.a[0]) || !got.a[last].Equal(want.a[last]) {
+		format16 := allEncodeOptions()[i+1].Format == "1.6"
+		if !format16 || !losesTemplates(input, g) || !rustGapPinned("1.6", input, g, w) {
 			return false
 		}
 	}
-	return oldAffixText.MatchString(input)
+	return true
+}
+
+func slicesAny(items []string, ok func(string) bool) bool {
+	for _, item := range items {
+		if ok(item) {
+			return true
+		}
+	}
+	return false
+}
+
+// roundsTiesUp reports whether two results of one option differ only in ties:
+// even in want, one higher in got.
+func roundsTiesUp(got, want Value) bool {
+	if len(got.a) != len(want.a) {
+		return false
+	}
+	for i := range want.a {
+		g, w := got.a[i].s, want.a[i].s
+		if decimalToken.ReplaceAllString(g, "#") != decimalToken.ReplaceAllString(w, "#") {
+			return false
+		}
+		up := decimalToken.FindAllString(g, -1)
+		for n, even := range decimalToken.FindAllString(w, -1) {
+			if up[n] != even && !(isEvenTie(even) && up[n] == nextDecimal(even)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// nextDecimal adds one to the last digit of the mantissa, which is even.
+func nextDecimal(token string) string {
+	mantissa, exponent := token, ""
+	if at := strings.IndexAny(token, "eE"); at >= 0 {
+		mantissa, exponent = token[:at], token[at:]
+	}
+	last := len(mantissa) - 1
+	return mantissa[:last] + string(rune(mantissa[last]+1)) + exponent
+}
+
+// isEvenTie reports whether the double that token names is exactly halfway
+// between token, whose last digit is even, and the next decimal.
+func isEvenTie(token string) bool {
+	mantissa := strings.FieldsFunc(token, func(r rune) bool { return r == 'e' || r == 'E' })[0]
+	if (mantissa[len(mantissa)-1]-'0')%2 != 0 {
+		return false
+	}
+	f, err := strconv.ParseFloat(token, 64)
+	if err != nil {
+		return false
+	}
+	even, _ := new(big.Rat).SetString(token)
+	next, _ := new(big.Rat).SetString(nextDecimal(token))
+	exact := new(big.Rat).SetFloat64(f)
+	return even.Add(even, next).Cmp(exact.Add(exact, exact)) == 0
+}
+
+// losesTemplates reports whether got is a valid result for the input, which
+// holds text that terset-rs 0.11.1 leaves out of format 1.6 templates.
+func losesTemplates(input, got Value) bool {
+	if len(got.a) != 4 || !got.a[0].Equal(got.a[2]) || !got.a[1].Equal(got.a[3]) {
+		return false
+	}
+	// Decode would reject the text, because Go spells it in another way.
+	d, err := readDocument(got.a[0].s)
+	return err == nil && d.value.Equal(input) && d.rules(false) == got.a[1].s && oldAffixText.MatchString(compactJSON(input))
+}
+
+// rustGapPins holds one line per known output: a section or format, and the hash
+// of the input, the Go result and the Rust result.
+var rustGapPins = sync.OnceValue(func() map[string]bool {
+	data, err := os.ReadFile("testdata/parity/rust_gaps.txt")
+	if err != nil {
+		panic(err)
+	}
+	pins := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" && line[0] != '#' {
+			pins[strings.TrimSpace(line)] = true
+		}
+	}
+	return pins
+})
+
+func rustGapPinned(where string, input, got, want Value) bool {
+	sum := sha256.Sum256([]byte(compactJSON(Array(input, want, got))))
+	return rustGapPins()[fmt.Sprintf("%s %x", where, sum[:12])]
 }
 
 // knownPythonGap accepts one defect of the Python package 0.11.1: writePrompt
 // spells a number default as Python does (100.0, 1e-07), not as JSON does.
-func knownPythonGap(input string, got, want Value) bool {
+func knownPythonGap(section string, input, got, want Value) bool {
 	a, errA := got.ToCompactJSON()
 	b, errB := want.ToCompactJSON()
-	return errA == nil && errB == nil && numberDefault.MatchString(input) &&
+	return errA == nil && errB == nil && section == "answers" && numberDefault.MatchString(compactJSON(input)) &&
 		blankNumber.ReplaceAllString(a, "$1") == blankNumber.ReplaceAllString(b, "$1")
+}
+
+func compactJSON(v Value) string {
+	text, err := v.ToCompactJSON()
+	if err != nil {
+		panic(err)
+	}
+	return text
+}
+
+// The Rust exemption must not hide another defect behind an input that also
+// triggers a known one.
+func TestRustGapIsNarrow(t *testing.T) {
+	const tie = "211975089538685.62"
+	results := func(input Value) []Value {
+		all, _ := encodeForParity(t, generator{rand.New(rand.NewSource(1))}, input)
+		return all.a
+	}
+	// change edits the text of one option, and nothing else.
+	change := func(all []Value, option int, edit func(string) string) Value {
+		out := append([]Value(nil), all...)
+		one := append([]Value(nil), out[option].a...)
+		text := edit(one[0].s)
+		if text == one[0].s {
+			t.Fatalf("option %d: the edit changed nothing", option)
+		}
+		one[0], one[2] = String(text), String(text)
+		out[option] = Array(one...)
+		return Array(out...)
+	}
+	extra := func(s string) string { return s + "x" }
+
+	decimal := mustParse(t, `[{"a":`+tie+`,"b":"x"},{"a":0.5,"b":"y"}]`)
+	want := results(decimal)
+	roundedUp := func(s string) string { return strings.ReplaceAll(s, tie, "211975089538685.63") }
+	for option := range want {
+		if !knownRustGap("values", decimal, change(want, option, roundedUp), Array(want...)) {
+			t.Errorf("option %d: the decimal tie is not accepted", option)
+		}
+		if knownRustGap("values", decimal, change(want, option, extra), Array(want...)) {
+			t.Errorf("option %d: a tie in the input hides another difference", option)
+		}
+		notTie := func(s string) string { return strings.ReplaceAll(s, "0.5", "0.6") }
+		if knownRustGap("values", decimal, change(want, option, notTie), Array(want...)) {
+			t.Errorf("option %d: a tie in the input hides a wrong number", option)
+		}
+	}
+	if knownRustGap("texts", String("a: "+tie), object("code", String("error")), object("value", object("a", Number(1)))) {
+		t.Error("a tie in a text hides an unknown rejection")
+	}
+
+	surrogate := mustParse(t, `[{"a":"x\ud800","b":1},{"a":"line\nbreak","b":2}]`)
+	want = results(surrogate)
+	for option := range want {
+		if knownRustGap("values", surrogate, change(want, option, extra), Array(want...)) {
+			t.Errorf("option %d: a surrogate in the input hides another difference", option)
+		}
+		// Lossless, but not an output that terset-rs 0.11.1 is known to give.
+		spaced := func(string) string { return " " + compactJSON(surrogate) }
+		if knownRustGap("values", surrogate, change(want, option, spaced), Array(want...)) {
+			t.Errorf("option %d: a surrogate in the input hides an unknown spelling", option)
+		}
+	}
 }

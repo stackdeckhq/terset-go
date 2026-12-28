@@ -33,7 +33,8 @@ func fixtureLogOptions(v Value) (LogOptions, bool) {
 }
 
 // fixtureSlice reads a selector. It reports false for a shape LogSlice cannot
-// hold: a fraction, text in place of a number, or a field of another kind.
+// hold: a fraction, text in place of a number, or a zero
+// field of another kind, which Go cannot tell from a missing one.
 func fixtureSlice(v Value) (LogSlice, bool) {
 	var s LogSlice
 	obj, ok := v.ObjectVal()
@@ -50,6 +51,9 @@ func fixtureSlice(v Value) (LogSlice, bool) {
 		if !ok || n != float64(int(n)) {
 			return s, false
 		}
+		if n == 0 && (m.Key == "count") == (s.Kind == SliceRange) {
+			return s, false
+		}
 		switch m.Key {
 		case "count":
 			s.Count = int(n)
@@ -57,9 +61,6 @@ func fixtureSlice(v Value) (LogSlice, bool) {
 			s.Start = int(n)
 		case "end":
 			s.End = int(n)
-		}
-		if (m.Key == "count") == (s.Kind == SliceRange) {
-			return s, false
 		}
 	}
 	return s, true
@@ -194,6 +195,19 @@ func TestLogRejections(t *testing.T) {
 	}
 	if strings.Join(untyped, "\n") != strings.Join(want, "\n") {
 		t.Errorf("fixtures the Go types cannot hold: %q", untyped)
+	}
+}
+
+func TestSliceLogRejectsExtraFields(t *testing.T) {
+	const log = "n:number\t@log\n1\n2\n3\n"
+	for _, spec := range []LogSlice{
+		{Kind: SliceHead, Count: 1, Start: 2}, {Kind: SliceHead, Count: 1, End: 2},
+		{Kind: SliceTail, Count: 1, Start: 2}, {Kind: SliceTail, Count: 1, End: 2},
+		{Kind: SliceRange, Start: 1, End: 2, Count: 1},
+	} {
+		if got, err := SliceLog(log, spec); logCode(err) != LogErrArgument {
+			t.Errorf("%+v: %q, %v", spec, got, err)
+		}
 	}
 }
 

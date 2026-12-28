@@ -46,13 +46,18 @@ type WriteColumn struct {
 // means Write Profile v1.
 type WriteOptions struct {
 	// Compact selects Write Profile v2: a shorter prompt and the --- end line.
-	// It turns on both options below.
+	// It turns on both options below unless they are set.
 	Compact bool
 	// ShortBooleans asks for 1 and 0. The reader still accepts true and false.
-	ShortBooleans bool
-	// TrimTrailingTabs lets a row leave out blank cells at its end.
-	TrimTrailingTabs bool
+	// Nil means the value of Compact. Set it with BoolPtr.
+	ShortBooleans *bool
+	// TrimTrailingTabs lets a row leave out blank cells at its end. Nil means the
+	// value of Compact. Set it with BoolPtr.
+	TrimTrailingTabs *bool
 }
+
+// BoolPtr returns a pointer to v, for the optional fields of WriteOptions.
+func BoolPtr(v bool) *bool { return &v }
 
 type rowOptions struct {
 	compact       bool
@@ -65,8 +70,13 @@ func (o *WriteOptions) resolve() rowOptions {
 	r := rowOptions{endLine: endLine}
 	if o != nil {
 		r.compact = o.Compact
-		r.trim = o.Compact || o.TrimTrailingTabs
-		r.shortBooleans = o.Compact || o.ShortBooleans
+		r.trim, r.shortBooleans = o.Compact, o.Compact
+		if o.TrimTrailingTabs != nil {
+			r.trim = *o.TrimTrailingTabs
+		}
+		if o.ShortBooleans != nil {
+			r.shortBooleans = *o.ShortBooleans
+		}
 	}
 	if r.compact {
 		r.endLine = compactEndLine

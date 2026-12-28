@@ -495,8 +495,8 @@ func parseHeaderPath(raw string) (path []string, nullable, end int, err error) {
 }
 
 // parseHeaderCell reads one header cell and its modifier. readValue reads the
-// cell value of a constant or default.
-func parseHeaderCell(raw string, readValue func(string) (Value, error)) (parsedHeader, error) {
+// value of a constant or default, which sits below all segments of the path.
+func parseHeaderCell(raw string, readValue func(raw string, segments int) (Value, error)) (parsedHeader, error) {
 	path, nullable, end, err := parseHeaderPath(raw)
 	if err != nil {
 		return parsedHeader{}, err
@@ -516,7 +516,7 @@ func parseHeaderCell(raw string, readValue func(string) (Value, error)) (parsedH
 			return parsedHeader{}, syntaxError("Invalid constant header.")
 		}
 		h.mod.kind, h.mod.encoded = modConst, rest[2:]
-		h.mod.value, err = readValue(rest[2:])
+		h.mod.value, err = readValue(rest[2:], len(path))
 	case strings.HasPrefix(rest, "+="):
 		if rest == "+=" {
 			return parsedHeader{}, syntaxError("Invalid sequence header.")
@@ -529,7 +529,7 @@ func parseHeaderCell(raw string, readValue func(string) (Value, error)) (parsedH
 			return parsedHeader{}, syntaxError("Invalid default header.")
 		}
 		h.mod.kind, h.mod.encoded = modDefault, rest[1:]
-		h.mod.value, err = readValue(rest[1:])
+		h.mod.value, err = readValue(rest[1:], len(path))
 	default:
 		return parsedHeader{}, syntaxError("Invalid header.")
 	}

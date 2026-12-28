@@ -84,6 +84,265 @@ func TestMarshalIntegers(t *testing.T) {
 	}
 }
 
+// roundTrip marshals v and reads it back into a new T.
+func roundTrip[T any](t *testing.T, v T) {
+	t.Helper()
+	text, err := Marshal([]T{v})
+	if err != nil {
+		t.Errorf("%T(%v): %v", v, v, err)
+		return
+	}
+	var out []T
+	if err := Unmarshal(text, &out); err != nil || !reflect.DeepEqual(out, []T{v}) {
+		t.Errorf("%T(%v) became %v, %v", v, v, out, err)
+	}
+}
+
+func TestLargeIntegersRoundTrip(t *testing.T) {
+	for _, n := range []int64{1000000000000000128, -1000000000000000128, math.MinInt64, 1 << 53, 1<<62 + 1<<10} {
+		roundTrip(t, n)
+		roundTrip(t, float64(n))
+	}
+	for _, n := range []uint64{1 << 53, 1 << 63, math.MaxUint64 - 2047} {
+		roundTrip(t, n)
+		roundTrip(t, float64(n))
+	}
+	for _, n := range []float64{1e20, -1e20, 1 << 64, 123456789012345680000, 1e300} {
+		roundTrip(t, n)
+	}
+	roundTrip(t, float32(1<<63))
+	// DecodeJSON keeps the spelling of JSON.stringify.
+	text, err := Marshal([]int64{1000000000000000128})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecodeJSON(text); err != nil || string(got) != "[1000000000000000100]" {
+		t.Errorf("DecodeJSON: %s, %v", got, err)
+	}
+}
+
+type valueJSON struct{ N int64 }
+
+func (valueJSON) MarshalJSON() ([]byte, error) { return []byte(`"ok"`), nil }
+
+type pointerJSON struct{ N int64 }
+
+func (*pointerJSON) MarshalJSON() ([]byte, error) { return []byte(`"ok"`), nil }
+
+type valueText struct{ s string }
+
+func (v valueText) MarshalText() ([]byte, error) { return []byte(v.s), nil }
+
+type bigBase struct {
+	ID int64 `json:"id"`
+}
+
+type linked struct {
+	N    int64
+	Next *linked
+}
+
+func TestMarshalWalk(t *testing.T) {
+	const lossy = int64(1000000000000000100)
+	type named struct {
+		N int64 `json:"n"`
+	}
+	n := lossy
+	list := &linked{N: 1}
+	list.Next = list
+	slice := []any{nil}
+	slice[0] = slice
+	for name, v := range map[string]any{
+		"int64":                      []int64{lossy},
+		"int":                        []int{int(lossy)},
+		"max int64":                  []int64{math.MaxInt64},
+		"uint64":                     []uint64{1<<53 + 1},
+		"max uint64":                 []uint64{math.MaxUint64},
+		"uintptr":                    []uintptr{1<<53 + 1},
+		"array":                      [1]int64{lossy},
+		"map":                        map[string]int64{"n": lossy},
+		"interface":                  map[string]any{"n": []any{lossy}},
+		"pointer":                    []*int64{&n},
+		"struct":                     named{lossy},
+		"embedded":                   struct{ bigBase }{bigBase{lossy}},
+		"embedded pointer":           struct{ *named }{&named{lossy}},
+		"unaddressed pointer method": []any{pointerJSON{lossy}},
+		"float32 negative zero":      []float32{float32(math.Copysign(0, -1))},
+		"float32 NaN":                []float32{float32(math.NaN())},
+		"pointer cycle":              list,
+		"slice cycle":                slice,
+	} {
+		if text, err := Marshal(v); !hasKind(err, ErrInvalidInput) {
+			t.Errorf("%s: %q, %v", name, text, err)
+		}
+	}
+
+	shared := &linked{N: 1}
+	type tagged struct {
+		Text   int64  `json:"text,string"`
+		Ptr    *int64 `json:"ptr,string"`
+		Drop   int64  `json:"-"`
+		hidden int64
+	}
+	for name, c := range map[string]struct {
+		v    any
+		want string
+	}{
+		"text and skipped fields": {tagged{lossy, &n, lossy, lossy}, `{"text":"1000000000000000100","ptr":"1000000000000000100"}`},
+		"shadowed field": {struct {
+			bigBase
+			ID string `json:"id"`
+		}{bigBase{lossy}, "x"}, `{"id":"x"}`},
+		"nil embedded pointer": {struct {
+			*bigBase
+			A int
+		}{A: 1}, `{"A":1}`},
+		"value marshaler":   {[]any{valueJSON{lossy}, &valueJSON{lossy}, (*valueJSON)(nil)}, `["ok","ok",null]`},
+		"pointer marshaler": {[]pointerJSON{{lossy}}, `["ok"]`},
+		"text marshaler":    {[]any{valueText{"é"}, (*valueText)(nil)}, `["é",null]`},
+		"integer map keys":  {map[int64]int{lossy: 1}, `{"1000000000000000100":1}`},
+		"bytes":             {[][]byte{{0xff}}, `["/w=="]`},
+		"shared pointer":    {[]*linked{shared, shared}, `[{"N":1,"Next":null},{"N":1,"Next":null}]`},
+		"replacement rune":  {[]string{"\ufffd"}, "[\"\ufffd\"]"},
+	} {
+		text, err := Marshal(c.v)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got, err := DecodeJSON(text); err != nil || string(got) != c.want {
+			t.Errorf("%s: %s, %v", name, got, err)
+		}
+	}
+}
+
+func TestGoValuesNeedValidUTF8(t *testing.T) {
+	for _, bad := range []string{"\xff", "a\xed\xa0\x80", "\xed\xb0\x80b"} {
+		type tagged struct {
+			S string `json:",string"`
+		}
+		for name, v := range map[string]any{
+			"string": []string{bad}, "key": map[string]int{bad: 1}, "field": tagged{bad},
+			"text": []any{valueText{bad}}, "text key": map[valueText]int{{bad}: 1},
+		} {
+			if text, err := Marshal(v); !hasKind(err, ErrInvalidInput) {
+				t.Errorf("Marshal %s %q: %q, %v", name, bad, text, err)
+			}
+		}
+	}
+	if text, err := Marshal([]json.RawMessage{json.RawMessage(`"\ud800"`)}); !hasKind(err, ErrInvalidInput) {
+		t.Errorf("Marshal raw surrogate: %q, %v", text, err)
+	}
+	for _, data := range []string{`{"s":"\ud800"}`, `{"\udc00":1}`, `[["a\udfff"]]`} {
+		text, err := EncodeJSON([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out any
+		if err := Unmarshal(text, &out); !hasKind(err, ErrInvalidInput) || out != nil {
+			t.Errorf("Unmarshal %s: %q, %v", data, out, err)
+		}
+	}
+	roundTrip(t, "\ufffd 😀")
+}
+
+func TestHeaderValueDepth(t *testing.T) {
+	// The value of a.b in a root row is at depth 3.
+	for _, header := range []string{"a.b==%", "a.b=%\tc", "a?.b==%", "a?.b=%\tc", "a.b.c==%", "a==%"} {
+		path, _, _ := strings.Cut(header, "=")
+		for _, over := range []int{0, 1} {
+			levels := maxJSONDepth - 2 - strings.Count(path, ".") + over
+			list := strings.Repeat("[", levels) + "0" + strings.Repeat("]", levels)
+			row := "\n"
+			if strings.HasSuffix(header, "c") && strings.Contains(header, "\t") {
+				row = "\n\t1"
+			}
+			text := "[3]\n" + strings.Replace(header, "%", list, 1) + strings.Repeat(row, 3)
+			d := &parsedDocument{}
+			err := d.readBody(text)
+			if over == 1 {
+				if !hasKind(err, ErrDepthLimit) {
+					t.Errorf("%s: depth 501 gave %v", header, err)
+				}
+				if _, err := Decode(text); err == nil {
+					t.Errorf("%s: Decode accepted depth 501", header)
+				}
+				if _, err := RulesFor(text); err == nil {
+					t.Errorf("%s: RulesFor accepted depth 501", header)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: depth 500 gave %v", header, err)
+				continue
+			}
+			if _, err := d.value.ToCompactJSON(); err != nil {
+				t.Errorf("%s: %v", header, err)
+			}
+		}
+	}
+	// The encoder writes this table itself, so it is canonical.
+	leaf := Number(0)
+	for i := 0; i < maxJSONDepth-3; i++ {
+		leaf = Array(leaf)
+	}
+	row := func() Value { return object("a", object("b", leaf)) }
+	text, err := Encode(Array(row(), row(), row()))
+	if err != nil || !strings.Contains(text, "a.b==") {
+		t.Fatalf("no constant column: %.80q, %v", text, err)
+	}
+	v, err := Decode(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.ToCompactJSON(); err != nil {
+		t.Error(err)
+	}
+	if _, err := RulesFor(text); err != nil {
+		t.Error(err)
+	}
+	deeper := strings.Replace(strings.Replace(text, "==[", "==[[", 1), "]\n\n", "]]\n\n", 1)
+	if _, err := Decode(deeper); !hasKind(err, ErrDepthLimit) {
+		t.Errorf("Decode at depth 501: %v", err)
+	}
+	if _, err := RulesFor(deeper); !hasKind(err, ErrDepthLimit) {
+		t.Errorf("RulesFor at depth 501: %v", err)
+	}
+}
+
+func TestChildRowsDoNotShareCapacity(t *testing.T) {
+	var parents []Value
+	for i := 0; i < 3; i++ {
+		var rows []Value
+		for j := 0; j < 5; j++ {
+			rows = append(rows, object("sku", Number(float64(10*i+j)), "quantity", Number(float64(j)), "warehouse", Number(7)))
+		}
+		parents = append(parents, object("id", String(string(rune('a'+i))), "kids", Array(rows...)))
+	}
+	doc := Array(parents...)
+	kids := func(v Value, i int) []Value {
+		rows, _ := v.ArrayVal()
+		o, _ := rows[i].ObjectVal()
+		list, _ := o.Get("kids")
+		items, _ := list.ArrayVal()
+		return items
+	}
+	for _, format := range []FormatVersion{Format15, Format16, Format17} {
+		text, err := EncodeWith(doc, EncodeOptions{Format: format})
+		if err != nil || !strings.Contains(text, "kids[]") {
+			t.Fatalf("%s: no child table: %q, %v", format, text, err)
+		}
+		v, err := Decode(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = append(kids(v, 0), Null())
+		if !v.Equal(doc) {
+			t.Errorf("%s: append to one parent changed another: %s", format, mustJSON(t, v))
+		}
+	}
+}
+
 func TestMarshalRejections(t *testing.T) {
 	cycle := map[string]any{}
 	cycle["self"] = cycle

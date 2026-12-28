@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 func oneOption(opts []EncodeOptions) (EncodeOptions, error) {
@@ -46,11 +47,18 @@ func DecodeJSON(text string) ([]byte, error) {
 
 // Marshal encodes any Go value that encoding/json can encode as an object or an
 // array. It follows json struct tags and keeps the field order. It rejects an
-// integer that binary64 cannot hold exactly, such as 9007199254740993, and
-// negative zero.
+// integer that binary64 cannot hold exactly, such as 9007199254740993, negative
+// zero, and text that is not valid UTF-8 or holds a lone surrogate. An integer
+// field with the string option of its json tag can hold any value.
+//
+// Integers from a json.Marshaler or a json.Number are checked in their JSON
+// form, where the shortest digits of a binary64 number also pass.
 func Marshal(v any, opts ...EncodeOptions) (string, error) {
 	o, err := oneOption(opts)
 	if err != nil {
+		return "", err
+	}
+	if err := checkGoValue(v); err != nil {
 		return "", err
 	}
 	data, err := json.Marshal(v)
@@ -64,17 +72,59 @@ func Marshal(v any, opts ...EncodeOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// A json.Marshaler can write a lone surrogate as an escape.
+	if !validGoText(&value) {
+		return "", goStringError()
+	}
 	return EncodeWith(value, o)
 }
 
 // Unmarshal decodes Terset text into dst, which follows the rules of
-// json.Unmarshal.
+// json.Unmarshal. Integers keep their exact value in integer types. It rejects
+// text with a lone surrogate, which a Go string cannot hold as UTF-8.
 func Unmarshal(text string, dst any) error {
-	data, err := DecodeJSON(text)
+	value, err := Decode(text)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, dst)
+	if !validGoText(&value) {
+		return goStringError()
+	}
+	return json.Unmarshal(appendJSON(nil, &value, appendExactNumber), dst)
+}
+
+// validGoText reports whether every string and key in v is valid UTF-8.
+func validGoText(v *Value) bool {
+	switch v.kind {
+	case KindString:
+		return utf8.ValidString(v.s)
+	case KindArray:
+		for i := range v.a {
+			if !validGoText(&v.a[i]) {
+				return false
+			}
+		}
+	case KindObject:
+		for i := range v.o.members {
+			if m := &v.o.members[i]; !utf8.ValidString(m.Key) || !validGoText(&m.Value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// appendExactNumber writes an integer in the range of int64 or uint64 with all
+// its digits. appendNumber writes the shortest digits, which name another
+// integer above 2^53.
+func appendExactNumber(out []byte, n float64) []byte {
+	if n == math.Trunc(n) && n >= -(1<<63) && n < 1<<64 {
+		if n < 0 {
+			return strconv.AppendInt(out, int64(n), 10)
+		}
+		return strconv.AppendUint(out, uint64(n), 10)
+	}
+	return appendNumber(out, n)
 }
 
 // checkIntegers checks each integer in valid JSON. A float64 above 2^53 is
@@ -96,7 +146,7 @@ func checkIntegers(text string) error {
 			end++
 		}
 		if token := text[i:end]; !exactInteger(token) {
-			return inputError("Integers must be exactly representable as binary64 numbers.")
+			return inexactError()
 		}
 		i = end
 	}
