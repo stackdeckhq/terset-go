@@ -152,6 +152,13 @@ type diamondRoot struct {
 	diamondRight
 }
 
+type directLeft struct{ diamondLeaf }
+type directRight struct{ diamondLeaf }
+type directDiamond struct {
+	directLeft
+	directRight
+}
+
 type bigBase struct {
 	ID int64 `json:"id"`
 }
@@ -218,6 +225,7 @@ func TestMarshalWalk(t *testing.T) {
 			bigBase
 			ID string `json:"id"`
 		}{bigBase{lossy}, "x"}, `{"id":"x"}`},
+		"ambiguous direct diamond": {directDiamond{directLeft{diamondLeaf{lossy}}, directRight{diamondLeaf{1}}}, `{}`},
 		"nil embedded pointer": {struct {
 			*bigBase
 			A int

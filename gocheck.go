@@ -189,8 +189,10 @@ func jsonFields(root reflect.Type) []goField {
 	}
 	var out []goField
 	hidden, visited := map[string]bool{}, map[reflect.Type]bool{}
+	count := map[reflect.Type]int{root: 1}
 	for level := []embedded{{t: root}}; len(level) > 0; {
 		var next []embedded
+		nextCount := map[reflect.Type]int{}
 		var names []string
 		found := map[string][]candidate{}
 		for _, e := range level {
@@ -214,7 +216,10 @@ func jsonFields(root reflect.Type) []goField {
 				}
 				index := append(e.index[:len(e.index):len(e.index)], i)
 				if name == "" && sf.Anonymous && t.Kind() == reflect.Struct {
-					next = append(next, embedded{t, index})
+					nextCount[t]++
+					if nextCount[t] == 1 {
+						next = append(next, embedded{t, index})
+					}
 					continue
 				}
 				tagged := name != ""
@@ -225,7 +230,11 @@ func jsonFields(root reflect.Type) []goField {
 					names = append(names, name)
 				}
 				quoted := strings.Contains(","+options+",", ",string,") && quotable(t.Kind())
-				found[name] = append(found[name], candidate{goField{index, quoted}, tagged})
+				c := candidate{goField{index, quoted}, tagged}
+				found[name] = append(found[name], c)
+				if count[e.t] > 1 {
+					found[name] = append(found[name], c)
+				}
 			}
 		}
 		for _, name := range names {
@@ -246,7 +255,7 @@ func jsonFields(root reflect.Type) []goField {
 				out = append(out, tagged[0].field)
 			}
 		}
-		level = next
+		level, count = next, nextCount
 	}
 	return out
 }
