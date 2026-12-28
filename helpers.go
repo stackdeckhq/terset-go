@@ -19,17 +19,41 @@ func oneOption(opts []EncodeOptions) (EncodeOptions, error) {
 	return EncodeOptions{}, inputError("Expected at most one EncodeOptions value.")
 }
 
-// EncodeJSON encodes a JSON object or array. It keeps the key order.
-func EncodeJSON(data []byte, opts ...EncodeOptions) (string, error) {
+func prepareJSON(data []byte, opts []EncodeOptions) (Value, EncodeOptions, error) {
 	o, err := oneOption(opts)
 	if err != nil {
-		return "", err
+		return Value{}, EncodeOptions{}, err
 	}
 	value, err := ParseJSON(data)
+	if err != nil {
+		return Value{}, EncodeOptions{}, err
+	}
+	if err := checkRawJSONIntegers(string(data)); err != nil {
+		return Value{}, EncodeOptions{}, err
+	}
+	return value, o, nil
+}
+
+// EncodeJSON encodes a JSON object or array and keeps object key order. It
+// rejects raw JSON integers that binary64 cannot hold exactly, such as
+// 9007199254740993, so large IDs are never silently rounded. Use ParseJSON
+// directly when IEEE 754 binary64 rounding is intended.
+func EncodeJSON(data []byte, opts ...EncodeOptions) (string, error) {
+	value, o, err := prepareJSON(data, opts)
 	if err != nil {
 		return "", err
 	}
 	return EncodeWith(value, o)
+}
+
+// EncodeJSONWithRules encodes raw JSON bytes and returns its fitted reading
+// rules in one pass. It enforces the same exact-integer checks as EncodeJSON.
+func EncodeJSONWithRules(data []byte, opts ...EncodeOptions) (EncodedWithRules, error) {
+	value, o, err := prepareJSON(data, opts)
+	if err != nil {
+		return EncodedWithRules{}, err
+	}
+	return EncodeWithRules(value, o)
 }
 
 // DecodeJSON decodes Terset text to compact JSON.
@@ -45,6 +69,32 @@ func DecodeJSON(text string) ([]byte, error) {
 	return []byte(out), nil
 }
 
+func prepareGoValue(v any, opts []EncodeOptions) (Value, EncodeOptions, error) {
+	o, err := oneOption(opts)
+	if err != nil {
+		return Value{}, EncodeOptions{}, err
+	}
+	if err := checkGoValue(v); err != nil {
+		return Value{}, EncodeOptions{}, err
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return Value{}, EncodeOptions{}, inputError(err.Error())
+	}
+	if err := checkIntegers(string(data)); err != nil {
+		return Value{}, EncodeOptions{}, err
+	}
+	value, err := ParseJSON(data)
+	if err != nil {
+		return Value{}, EncodeOptions{}, err
+	}
+	// A json.Marshaler can write a lone surrogate as an escape.
+	if !validGoText(&value) {
+		return Value{}, EncodeOptions{}, goStringError()
+	}
+	return value, o, nil
+}
+
 // Marshal encodes any Go value that encoding/json can encode as an object or an
 // array. It follows json struct tags and keeps the field order. It rejects an
 // integer that binary64 cannot hold exactly, such as 9007199254740993, negative
@@ -56,29 +106,22 @@ func DecodeJSON(text string) ([]byte, error) {
 // json.Marshaler or a json.Number are checked in their JSON form, where the
 // shortest digits of a binary64 number also pass.
 func Marshal(v any, opts ...EncodeOptions) (string, error) {
-	o, err := oneOption(opts)
+	value, o, err := prepareGoValue(v, opts)
 	if err != nil {
 		return "", err
-	}
-	if err := checkGoValue(v); err != nil {
-		return "", err
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return "", inputError(err.Error())
-	}
-	if err := checkIntegers(string(data)); err != nil {
-		return "", err
-	}
-	value, err := ParseJSON(data)
-	if err != nil {
-		return "", err
-	}
-	// A json.Marshaler can write a lone surrogate as an escape.
-	if !validGoText(&value) {
-		return "", goStringError()
 	}
 	return EncodeWith(value, o)
+}
+
+// MarshalWithRules encodes any Go value supported by Marshal and returns its
+// fitted reading rules in one pass, skipping the second decode that calling
+// RulesFor after Marshal performs.
+func MarshalWithRules(v any, opts ...EncodeOptions) (EncodedWithRules, error) {
+	value, o, err := prepareGoValue(v, opts)
+	if err != nil {
+		return EncodedWithRules{}, err
+	}
+	return EncodeWithRules(value, o)
 }
 
 // Unmarshal decodes Terset text into dst, which follows the rules of
@@ -133,6 +176,16 @@ func appendExactNumber(out []byte, n float64) []byte {
 // written with its shortest digits, which are not its exact value, so those
 // digits pass too.
 func checkIntegers(text string) error {
+	return scanJSONNumbers(text, exactInteger)
+}
+
+// checkRawJSONIntegers rejects any raw JSON integer literal (no decimal point
+// or exponent) that IEEE 754 binary64 cannot hold with its exact value.
+func checkRawJSONIntegers(text string) error {
+	return scanJSONNumbers(text, exactRawJSONInteger)
+}
+
+func scanJSONNumbers(text string, ok func(string) bool) error {
 	for i := 0; i < len(text); {
 		c := text[i]
 		if c == '"' {
@@ -147,12 +200,25 @@ func checkIntegers(text string) error {
 		for end < len(text) && strings.IndexByte("0123456789+-.eE", text[end]) >= 0 {
 			end++
 		}
-		if token := text[i:end]; !exactInteger(token) {
+		if token := text[i:end]; !ok(token) {
 			return inexactError()
 		}
 		i = end
 	}
 	return nil
+}
+
+func exactRawJSONInteger(token string) bool {
+	if len(token) < 16 || strings.ContainsAny(token, ".eE") {
+		return true
+	}
+	n, err := strconv.ParseFloat(token, 64)
+	if err != nil || math.IsInf(n, 0) {
+		return false
+	}
+	want, ok := new(big.Int).SetString(token, 10)
+	got, _ := big.NewFloat(n).Int(nil)
+	return ok && want.Cmp(got) == 0
 }
 
 func exactInteger(token string) bool {

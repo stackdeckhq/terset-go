@@ -32,16 +32,13 @@ func inventory(_ context.Context, _ *mcp.CallToolRequest, in InventoryInput) (*m
 	if rows == nil {
 		rows = []Item{}
 	}
-	out, err := terset.Marshal(rows)
+	res, err := terset.MarshalWithRules(rows)
 	if err != nil {
 		return nil, nil, err
 	}
-	rules, err := terset.RulesFor(out)
-	if err != nil {
-		return nil, nil, err
-	}
-	if rules != "" {
-		out = rules + "\n" + out
+	out := res.Text
+	if res.Rules != "" {
+		out = res.Rules + "\n" + res.Text
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: out}}}, nil, nil
 }

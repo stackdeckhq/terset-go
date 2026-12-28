@@ -1,9 +1,11 @@
 // Package terset encodes JSON data as Terset, a compact text format that
 // language models read and write with fewer tokens than JSON.
 //
-// Encode and Decode convert ordered JSON values without loss. EncodeJSON
-// and DecodeJSON do the same for JSON bytes, and Marshal and Unmarshal for Go
-// values.
+// Encode and Decode convert ordered JSON values without loss. EncodeJSON,
+// EncodeJSONWithRules and DecodeJSON work on JSON bytes, and Marshal,
+// MarshalWithRules and Unmarshal work on Go values. EncodeJSON and Marshal
+// reject integers that binary64 cannot hold exactly, while ParseJSON parses
+// JSON numbers as binary64 directly.
 // RulesFor returns the short rules a model needs to read one encoded text.
 //
 // WritePrompt asks a model to answer in rows. ReadRows and RowScanner read that

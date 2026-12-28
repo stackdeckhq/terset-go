@@ -503,3 +503,65 @@ func TestEncoderLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeJSONExactIntegersAndWithRules(t *testing.T) {
+	for _, bad := range []string{
+		`{"id":9007199254740993}`,
+		`{"id":-9007199254740993}`,
+		`{"id":1000000000000000100}`,
+		`[9223372036854775807]`,
+	} {
+		if text, err := EncodeJSON([]byte(bad)); !hasKind(err, ErrInvalidInput) {
+			t.Errorf("EncodeJSON(%s): %q, %v", bad, text, err)
+		}
+		if res, err := EncodeJSONWithRules([]byte(bad)); !hasKind(err, ErrInvalidInput) {
+			t.Errorf("EncodeJSONWithRules(%s): %+v, %v", bad, res, err)
+		}
+	}
+	for _, good := range []string{
+		`{"id":9007199254740992}`,
+		`{"id":"9007199254740993"}`,
+		`{"id":1000000000000000128}`,
+		`[{"sku":"A-100","qty":2},{"sku":"B-220","qty":5}]`,
+	} {
+		text, err := EncodeJSON([]byte(good))
+		if err != nil {
+			t.Fatalf("EncodeJSON(%s): %v", good, err)
+		}
+		rules, err := RulesFor(text)
+		if err != nil {
+			t.Fatalf("RulesFor(%s): %v", text, err)
+		}
+		res, err := EncodeJSONWithRules([]byte(good))
+		if err != nil {
+			t.Fatalf("EncodeJSONWithRules(%s): %v", good, err)
+		}
+		if res.Text != text || res.Rules != rules {
+			t.Errorf("EncodeJSONWithRules(%s) = %+v, want {%q %q}", good, res, text, rules)
+		}
+	}
+
+	type item struct {
+		SKU string `json:"sku"`
+		Qty int    `json:"qty"`
+	}
+	rows := []item{{"A-100", 2}, {"B-220", 5}}
+	text, err := Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := RulesFor(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := MarshalWithRules(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != text || res.Rules != rules {
+		t.Errorf("MarshalWithRules = %+v, want {%q %q}", res, text, rules)
+	}
+	if _, err := MarshalWithRules([]int64{9007199254740993}); !hasKind(err, ErrInvalidInput) {
+		t.Errorf("MarshalWithRules inexact int64: %v", err)
+	}
+}
