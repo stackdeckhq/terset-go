@@ -48,23 +48,9 @@ func implements(v reflect.Value, iface reflect.Type) bool {
 	return v.Type().Implements(iface) || v.CanAddr() && reflect.PointerTo(v.Type()).Implements(iface)
 }
 
-// marshaledText checks the text of an encoding.TextMarshaler. json.Marshal
-// reports an error of MarshalText itself.
-func marshaledText(v reflect.Value) error {
-	if !v.Type().Implements(textMarshalerType) {
-		v = v.Addr()
-	}
-	if !v.CanInterface() {
-		return nil
-	}
-	text, err := v.Interface().(encoding.TextMarshaler).MarshalText()
-	if err == nil && !utf8.Valid(text) {
-		return goStringError()
-	}
-	return nil
-}
-
 // value checks v. A quoted number has the string option, so it stays exact.
+// Custom json.Marshaler and encoding.TextMarshaler values are delegated
+// directly to encoding/json so stateful marshalers are never invoked twice.
 func (c *goChecker) value(v reflect.Value, quoted bool) error {
 	for v.Kind() == reflect.Interface {
 		v = v.Elem()
@@ -72,11 +58,8 @@ func (c *goChecker) value(v reflect.Value, quoted bool) error {
 	if !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil() {
 		return nil
 	}
-	if implements(v, jsonMarshalerType) {
+	if implements(v, jsonMarshalerType) || implements(v, textMarshalerType) {
 		return nil
-	}
-	if implements(v, textMarshalerType) {
-		return marshaledText(v)
 	}
 	switch v.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -122,8 +105,11 @@ func (c *goChecker) value(v reflect.Value, quoted bool) error {
 }
 
 func (c *goChecker) items(v reflect.Value) error {
-	if v.Type().Elem().Kind() == reflect.Uint8 { // bytes hold nothing to check
-		return nil
+	elem := v.Type().Elem()
+	if v.Kind() == reflect.Slice && elem.Kind() == reflect.Uint8 &&
+		!elem.Implements(jsonMarshalerType) && !reflect.PointerTo(elem).Implements(jsonMarshalerType) &&
+		!elem.Implements(textMarshalerType) && !reflect.PointerTo(elem).Implements(textMarshalerType) {
+		return nil // encoding/json writes plain byte slices as base64
 	}
 	for i := 0; i < v.Len(); i++ {
 		if err := c.value(v.Index(i), false); err != nil {
@@ -137,16 +123,8 @@ func (c *goChecker) items(v reflect.Value) error {
 func (c *goChecker) mapEntries(v reflect.Value) error {
 	for it := v.MapRange(); it.Next(); {
 		key := it.Key()
-		switch {
-		case key.Kind() == reflect.String:
-			if !utf8.ValidString(key.String()) {
-				return goStringError()
-			}
-		case (key.Kind() == reflect.Pointer || key.Kind() == reflect.Interface) && key.IsNil():
-		case key.Type().Implements(textMarshalerType):
-			if err := marshaledText(key); err != nil {
-				return err
-			}
+		if key.Kind() == reflect.String && !utf8.ValidString(key.String()) {
+			return goStringError()
 		}
 		if err := c.value(it.Value(), false); err != nil {
 			return err
@@ -219,6 +197,7 @@ func jsonFields(root reflect.Type) []goField {
 			if visited[e.t] {
 				continue
 			}
+			visited[e.t] = true
 			for i := 0; i < e.t.NumField(); i++ {
 				sf := e.t.Field(i)
 				t := sf.Type
@@ -248,9 +227,6 @@ func jsonFields(root reflect.Type) []goField {
 				quoted := strings.Contains(","+options+",", ",string,") && quotable(t.Kind())
 				found[name] = append(found[name], candidate{goField{index, quoted}, tagged})
 			}
-		}
-		for _, e := range level {
-			visited[e.t] = true
 		}
 		for _, name := range names {
 			if hidden[name] {

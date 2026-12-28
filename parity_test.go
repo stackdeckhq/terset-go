@@ -694,7 +694,7 @@ func knownRustGap(section string, input, got, want Value) bool {
 	}
 	for i := range want.a {
 		g, w := got.a[i], want.a[i]
-		if g.Equal(w) || roundsTiesUp(g, w) {
+		if g.Equal(w) || roundsTiesUp(input, g, w) {
 			continue
 		}
 		format16 := allEncodeOptions()[i+1].Format == "1.6"
@@ -714,10 +714,14 @@ func slicesAny(items []string, ok func(string) bool) bool {
 	return false
 }
 
-// roundsTiesUp reports whether two results of one option differ only in ties:
-// even in want, one higher in got.
-func roundsTiesUp(got, want Value) bool {
-	if len(got.a) != len(want.a) {
+// roundsTiesUp reports whether two results of one option differ only in numeric
+// ties (even in want, one higher in got) while decoding to the exact same input.
+func roundsTiesUp(input, got, want Value) bool {
+	if len(got.a) != len(want.a) || len(got.a) < 2 {
+		return false
+	}
+	d, err := readDocument(got.a[0].s)
+	if err != nil || !d.value.Equal(input) || d.rules(false) != got.a[1].s {
 		return false
 	}
 	for i := range want.a {
@@ -850,6 +854,14 @@ func TestRustGapIsNarrow(t *testing.T) {
 	}
 	if knownRustGap("texts", String("a: "+tie), object("code", String("error")), object("value", object("a", Number(1)))) {
 		t.Error("a tie in a text hides an unknown rejection")
+	}
+
+	stringTie := mustParse(t, `[{"a":"`+tie+`","b":"x"},{"a":"0.5","b":"y"}]`)
+	stringWant := results(stringTie)
+	for option := range stringWant {
+		if knownRustGap("values", stringTie, change(stringWant, option, roundedUp), Array(stringWant...)) {
+			t.Errorf("option %d: string corruption matched decimal tie exemption", option)
+		}
 	}
 
 	surrogate := mustParse(t, `[{"a":"x\ud800","b":1},{"a":"line\nbreak","b":2}]`)

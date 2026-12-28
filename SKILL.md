@@ -56,7 +56,7 @@ Always use `encode` or `Encode`. Send `rulesFor(text)` before each result or cac
 Tables use tab-separated headers and rows. Empty cells mean absent. After the header columns, a row lists its other fields as name=value. A field a row does not list is absent. A row with fewer cells than the header lists all its fields as name=value. JSON quotes distinguish numeric, boolean or null text from scalars. Nested cells use JSON. A leading bare id header marks string IDs. name{N} has N entries; the @key column holds each entry's key and is not a field. Header a.b is field b in object a. Key a/b is field b in object a. A cell written as name=value under its own column belongs to that column.
 ```
 
-The encoder writes format version 1.7 by default. Text written in format 1.0 still decodes, as does every later format. For readers on 0.9.x decoders, pin format 1.6 (`encode(value, { format: "1.6" })` in JavaScript, `encode(value, format="1.6")` in Python, `FormatVersion::V1_6` in Rust, or `Format16` in Go). For older readers, pin the newest format your oldest decoder supports.
+The encoder writes format version 1.7 by default. Text written in format 1.0 still decodes, as does every later format. For readers on 0.9.x decoders, pin format 1.6 (`encode(value, { format: "1.6" })` in JavaScript, `encode(value, format="1.6")` in Python, `FormatVersion::V1_6` in Rust, or `EncodeWith(value, EncodeOptions{Format: Format16})` in Go). For older readers, pin the newest format your oldest decoder supports.
 
 ## How to read it
 

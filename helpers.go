@@ -51,8 +51,10 @@ func DecodeJSON(text string) ([]byte, error) {
 // zero, and text that is not valid UTF-8 or holds a lone surrogate. An integer
 // field with the string option of its json tag can hold any value.
 //
-// Integers from a json.Marshaler or a json.Number are checked in their JSON
-// form, where the shortest digits of a binary64 number also pass.
+// Custom json.Marshaler and encoding.TextMarshaler values are delegated
+// directly to encoding/json (never invoked twice). Integers from a
+// json.Marshaler or a json.Number are checked in their JSON form, where the
+// shortest digits of a binary64 number also pass.
 func Marshal(v any, opts ...EncodeOptions) (string, error) {
 	o, err := oneOption(opts)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -133,6 +134,24 @@ type valueText struct{ s string }
 
 func (v valueText) MarshalText() ([]byte, error) { return []byte(v.s), nil }
 
+type countingText struct {
+	calls int
+}
+
+func (c *countingText) MarshalText() ([]byte, error) {
+	c.calls++
+	return []byte("once"), nil
+}
+
+type diamondLeaf struct{ N int64 }
+type diamondMid struct{ diamondLeaf }
+type diamondLeft struct{ diamondMid }
+type diamondRight struct{ diamondMid }
+type diamondRoot struct {
+	diamondLeft
+	diamondRight
+}
+
 type bigBase struct {
 	ID int64 `json:"id"`
 }
@@ -152,26 +171,32 @@ func TestMarshalWalk(t *testing.T) {
 	list.Next = list
 	slice := []any{nil}
 	slice[0] = slice
-	for name, v := range map[string]any{
+	cases := map[string]any{
 		"int64":                      []int64{lossy},
-		"int":                        []int{int(lossy)},
 		"max int64":                  []int64{math.MaxInt64},
 		"uint64":                     []uint64{1<<53 + 1},
 		"max uint64":                 []uint64{math.MaxUint64},
-		"uintptr":                    []uintptr{1<<53 + 1},
 		"array":                      [1]int64{lossy},
 		"map":                        map[string]int64{"n": lossy},
 		"interface":                  map[string]any{"n": []any{lossy}},
 		"pointer":                    []*int64{&n},
 		"struct":                     named{lossy},
 		"embedded":                   struct{ bigBase }{bigBase{lossy}},
+		"diamond embedded":           diamondRoot{diamondLeft{diamondMid{diamondLeaf{lossy}}}, diamondRight{diamondMid{diamondLeaf{1}}}},
 		"embedded pointer":           struct{ *named }{&named{lossy}},
 		"unaddressed pointer method": []any{pointerJSON{lossy}},
 		"float32 negative zero":      []float32{float32(math.Copysign(0, -1))},
 		"float32 NaN":                []float32{float32(math.NaN())},
 		"pointer cycle":              list,
 		"slice cycle":                slice,
-	} {
+	}
+	if strconv.IntSize == 64 {
+		wideInt := lossy
+		wideUint := uint64(1<<53 + 1)
+		cases["int"] = []int{int(wideInt)}
+		cases["uintptr"] = []uintptr{uintptr(wideUint)}
+	}
+	for name, v := range cases {
 		if text, err := Marshal(v); !hasKind(err, ErrInvalidInput) {
 			t.Errorf("%s: %q, %v", name, text, err)
 		}
@@ -214,6 +239,10 @@ func TestMarshalWalk(t *testing.T) {
 			t.Errorf("%s: %s, %v", name, got, err)
 		}
 	}
+	counter := &countingText{}
+	if text, err := Marshal([]*countingText{counter}); err != nil || text != `["once"]` || counter.calls != 1 {
+		t.Errorf("MarshalText called %d times: %q, %v", counter.calls, text, err)
+	}
 }
 
 func TestGoValuesNeedValidUTF8(t *testing.T) {
@@ -223,7 +252,6 @@ func TestGoValuesNeedValidUTF8(t *testing.T) {
 		}
 		for name, v := range map[string]any{
 			"string": []string{bad}, "key": map[string]int{bad: 1}, "field": tagged{bad},
-			"text": []any{valueText{bad}}, "text key": map[valueText]int{{bad}: 1},
 		} {
 			if text, err := Marshal(v); !hasKind(err, ErrInvalidInput) {
 				t.Errorf("Marshal %s %q: %q, %v", name, bad, text, err)
