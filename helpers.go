@@ -35,9 +35,11 @@ func prepareJSON(data []byte, opts []EncodeOptions) (Value, EncodeOptions, error
 }
 
 // EncodeJSON encodes a JSON object or array and keeps object key order. It
-// rejects raw JSON integers that binary64 cannot hold exactly, such as
-// 9007199254740993, so large IDs are never silently rounded. Use ParseJSON
-// directly when IEEE 754 binary64 rounding is intended.
+// rejects raw JSON integer literals (no decimal point or exponent) outside the
+// IEEE 754 safe integer range (-(2^53 - 1) to 2^53 - 1), such as
+// 9007199254740993, so large IDs are never silently rounded and DecodeJSON
+// output always round-trips back through EncodeJSON. Use ParseJSON directly
+// when IEEE 754 binary64 rounding is intended.
 func EncodeJSON(data []byte, opts ...EncodeOptions) (string, error) {
 	value, o, err := prepareJSON(data, opts)
 	if err != nil {
@@ -180,9 +182,9 @@ func checkIntegers(text string) error {
 }
 
 // checkRawJSONIntegers rejects any raw JSON integer literal (no decimal point
-// or exponent) that IEEE 754 binary64 cannot hold with its exact value.
+// or exponent) outside the IEEE 754 safe integer range (-(2^53 - 1) to 2^53 - 1).
 func checkRawJSONIntegers(text string) error {
-	return scanJSONNumbers(text, exactRawJSONInteger)
+	return scanJSONNumbers(text, safeRawJSONInteger)
 }
 
 func scanJSONNumbers(text string, ok func(string) bool) error {
@@ -208,17 +210,14 @@ func scanJSONNumbers(text string, ok func(string) bool) error {
 	return nil
 }
 
-func exactRawJSONInteger(token string) bool {
+const maxSafeJSONInt int64 = 1<<53 - 1
+
+func safeRawJSONInteger(token string) bool {
 	if len(token) < 16 || strings.ContainsAny(token, ".eE") {
 		return true
 	}
-	n, err := strconv.ParseFloat(token, 64)
-	if err != nil || math.IsInf(n, 0) {
-		return false
-	}
-	want, ok := new(big.Int).SetString(token, 10)
-	got, _ := big.NewFloat(n).Int(nil)
-	return ok && want.Cmp(got) == 0
+	n, err := strconv.ParseInt(token, 10, 64)
+	return err == nil && n >= -maxSafeJSONInt && n <= maxSafeJSONInt
 }
 
 func exactInteger(token string) bool {

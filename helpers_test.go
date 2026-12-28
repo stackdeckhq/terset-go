@@ -506,9 +506,12 @@ func TestEncoderLimits(t *testing.T) {
 
 func TestEncodeJSONExactIntegersAndWithRules(t *testing.T) {
 	for _, bad := range []string{
+		`{"id":9007199254740992}`,
+		`{"id":-9007199254740992}`,
 		`{"id":9007199254740993}`,
 		`{"id":-9007199254740993}`,
 		`{"id":1000000000000000100}`,
+		`{"id":1000000000000000128}`,
 		`[9223372036854775807]`,
 	} {
 		if text, err := EncodeJSON([]byte(bad)); !hasKind(err, ErrInvalidInput) {
@@ -519,14 +522,23 @@ func TestEncodeJSONExactIntegersAndWithRules(t *testing.T) {
 		}
 	}
 	for _, good := range []string{
-		`{"id":9007199254740992}`,
+		`{"id":9007199254740991}`,
+		`{"id":-9007199254740991}`,
 		`{"id":"9007199254740993"}`,
-		`{"id":1000000000000000128}`,
+		`{"id":"1000000000000000128"}`,
 		`[{"sku":"A-100","qty":2},{"sku":"B-220","qty":5}]`,
 	} {
 		text, err := EncodeJSON([]byte(good))
 		if err != nil {
 			t.Fatalf("EncodeJSON(%s): %v", good, err)
+		}
+		decoded, err := DecodeJSON(text)
+		if err != nil {
+			t.Fatalf("DecodeJSON(%s): %v", text, err)
+		}
+		reencoded, err := EncodeJSON(decoded)
+		if err != nil || reencoded != text {
+			t.Fatalf("EncodeJSON(DecodeJSON(%s)) = %q, %v (want %q)", good, reencoded, err, text)
 		}
 		rules, err := RulesFor(text)
 		if err != nil {

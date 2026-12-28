@@ -15,7 +15,7 @@ From this directory:
 go test -race -v ./...
 ```
 
-The test connects an in-memory MCP client to `newServer()`, calls the `inventory` tool for `east` and `unknown`, confirms the response has one text block with no `structuredContent`, and decodes the Terset payload back into Go structs.
+The test connects an in-memory MCP client to `newServer()`, calls the `inventory` tool for `east`, `west`, and `unknown`, confirms the response has one text block with no `structuredContent`, and decodes the Terset payload back into Go structs.
 
 ## Build and run
 

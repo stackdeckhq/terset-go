@@ -51,14 +51,14 @@ func main() {
 | Function | Use |
 | --- | --- |
 | `Marshal`, `MarshalWithRules`, `Unmarshal` | Go structs, slices and maps, with `json` tags |
-| `EncodeJSON`, `EncodeJSONWithRules`, `DecodeJSON` | JSON bytes (rejects inexact 64-bit integers) |
+| `EncodeJSON`, `EncodeJSONWithRules`, `DecodeJSON` | JSON bytes (rejects integer literals outside the IEEE 754 safe range) |
 | `ParseJSON`, `Encode`, `Decode` | A `Value`, which keeps object key order and IEEE 754 binary64 numbers |
 | `EncodeWith` | A given format, or the readable profile |
 | `RulesFor` | Only the reading rules that this text needs |
 | `EncodeWithRules` | The text and its rules in one pass |
 | `StaticRules` | One rule set for a cached system prompt |
 
-The root must be an object or an array. Numbers are IEEE 754 binary64, as in JavaScript. `Marshal` and `EncodeJSON` return an error for an integer that binary64 cannot hold exactly, such as `9007199254740993`, so large IDs are never silently rounded. Send large IDs as strings, for example with a `json:",string"` tag. `ParseJSON` parses JSON numbers as binary64 directly. `Marshal` and `Unmarshal` also return an error for text that is not valid UTF-8.
+The root must be an object or an array. Numbers are IEEE 754 binary64, as in JavaScript. `Marshal` returns an error for an integer that binary64 cannot hold exactly, such as `9007199254740993`, and `EncodeJSON` returns an error for raw JSON integer literals (no decimal point or exponent) outside the IEEE 754 safe integer range (`-(2^53 - 1)` to `2^53 - 1`), so large IDs are never silently rounded. Send large IDs as strings, for example with a `json:",string"` tag. `ParseJSON` parses JSON numbers as binary64 directly. `Marshal` and `Unmarshal` also return an error for text that is not valid UTF-8.
 
 `Decode` accepts canonical text only. A wrong row or cell count, or a broken row, returns an error. These checks cover structure only. An edited cell that is still valid, or a cut that leaves valid text (`a: 12` to `a: 1`), decodes without an error. When integrity matters, check the length or add a checksum.
 

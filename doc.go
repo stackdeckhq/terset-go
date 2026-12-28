@@ -3,9 +3,10 @@
 //
 // Encode and Decode convert ordered JSON values without loss. EncodeJSON,
 // EncodeJSONWithRules and DecodeJSON work on JSON bytes, and Marshal,
-// MarshalWithRules and Unmarshal work on Go values. EncodeJSON and Marshal
-// reject integers that binary64 cannot hold exactly, while ParseJSON parses
-// JSON numbers as binary64 directly.
+// MarshalWithRules and Unmarshal work on Go values. EncodeJSON rejects raw JSON
+// integer literals outside the IEEE 754 safe integer range, Marshal rejects
+// Go integers that binary64 cannot hold exactly, and ParseJSON parses JSON
+// numbers as binary64 directly.
 // RulesFor returns the short rules a model needs to read one encoded text.
 //
 // WritePrompt asks a model to answer in rows. ReadRows and RowScanner read that
